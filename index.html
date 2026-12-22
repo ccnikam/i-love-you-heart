@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="data:," />
+    <title>I Love You Heart</title>
+    <style>
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+      }
+      body {
+        position: fixed;
+        inset: 0;
+        padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px));
+      }
+      .sr-only {
+        position: absolute;
+        width: 1px; height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100dvh;
+        background: #000;
+        cursor: pointer;
+        -webkit-tap-highlight-color: transparent;
+        touch-action: manipulation;
+      }
+    </style>
+  </head>
+  <body>
+    <p class="sr-only">A heart outline drawn layer by layer on black from tiny repeated words: I love you, I love you, I love you. Once complete, the heart beats.</p>
+    <canvas id="stage" role="img" aria-label="A heart outline made of tiny repeated words: I love you, drawn layer by layer, then beating"></canvas>
+    <script>
+      (function () {
+        var canvas = document.getElementById('stage');
+        var ctx = canvas.getContext('2d');
+        var PHRASE = 'I love you';
+        var COLOR = '#ffb6c1';
+        var DRAW_MS = 18000;   // layer-by-layer build at a normal, relaxed pace: ~3s per layer, ~40 phrases/second
+        var HOLD_MS = 7200;    // completed heart, beating, before the loop
+        var FADE_MS = 650;     // fade to black before looping
+        var BEAT_MS = 1200;    // one lub-dub heartbeat cycle
+        var reduced = window.matchMedia &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+        var W = 0, H = 0, items = [], fontPx = 8;
+        var cx = 0, cy = 0, layerCount = 6;
+        var startAt = null, holdDrawn = false;
+
+        function build() {
+          var dpr = Math.min(window.devicePixelRatio || 1, 2);
+          W = window.innerWidth;
+          H = window.innerHeight;
+          canvas.width = Math.round(W * dpr);
+          canvas.height = Math.round(H * dpr);
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          cx = W / 2;
+          cy = H / 2;
+
+          // The original drawing, in its own coordinates: six heart
+          // layers at scale 11..16, each 120 points around the curve
+          //   x = 16 * sin(angle)^3 * scale
+          //   y = (13cos - 5cos2 - 2cos3 - cos4) * scale
+          // with "I love you" written centred at every point in Arial
+          // bold, size 8. Extents in those coordinates: x in
+          // [-256, 256], y in about [-272, 191] (midpoint -40.6).
+          // One unit u scales the whole drawing to the screen; the
+          // divisors leave room for half a phrase either side and for
+          // the heartbeat scale-up, so the heart never crops.
+          var u = Math.min(W / 585, H / 505);
+          fontPx = 8 * u;
+          var yMid = -40.6;
+
+          // Exact loop order: all 120 points of scale 11 first (the
+          // innermost, smallest layer), then scale 12 around it, and
+          // so on out to scale 16. Within a layer the angle runs
+          // 0..2pi from the top notch, clockwise: right lobe, right
+          // side, bottom tip, left side, left lobe.
+          items = [];
+          for (var scale = 11; scale < 17; scale++) {
+            for (var i = 0; i < 120; i++) {
+              var angle = i * Math.PI * 2 / 120;
+              var s = Math.sin(angle);
+              var x = 16 * s * s * s * scale;
+              var y = (13 * Math.cos(angle) - 5 * Math.cos(2 * angle) -
+                2 * Math.cos(3 * angle) - Math.cos(4 * angle)) * scale;
+              items.push({
+                x: cx + x * u,
+                y: cy - (y - yMid) * u,
+                frac: i / 120,
+                layer: scale - 11
+              });
+            }
+          }
+          layerCount = 6;
+          holdDrawn = false;
+        }
+
+        // progress runs 0..1 across the whole build; each of the six
+        // layers owns an equal slice of it and draws fully around
+        // before the next layer outside it begins. beatScale pulses
+        // the finished heart about its centre.
+        function draw(progress, globalAlpha, beatScale) {
+          ctx.fillStyle = '#000';
+          ctx.fillRect(0, 0, W, H);
+          ctx.save();
+          if (beatScale && beatScale !== 1) {
+            ctx.translate(cx, cy);
+            ctx.scale(beatScale, beatScale);
+            ctx.translate(-cx, -cy);
+          }
+          ctx.font = 'bold ' + fontPx + 'px Arial, Helvetica, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = COLOR;
+          for (var i = 0; i < items.length; i++) {
+            var it = items[i];
+            // Where this layer's own drawing front has reached: below 0
+            // the layer hasn't started, above 1 it is complete.
+            var layerP = progress * layerCount - it.layer;
+            if (layerP <= 0) continue;
+            if (layerP > 1) layerP = 1;
+            // A gentle ease within each pass so the front settles into
+            // the notch as a layer closes, without stalling.
+            var eased = layerP * 0.7 +
+              (layerP * layerP * (3 - 2 * layerP)) * 0.3;
+            // Each phrase fades in quickly as its layer's front passes
+            // it; the 1.03 overshoot lets the last phrases reach full
+            // strength exactly as the layer completes.
+            var local = (eased * 1.03 - it.frac) / 0.03;
+            if (local <= 0) continue;
+            if (local > 1) local = 1;
+            ctx.globalAlpha = local * globalAlpha;
+            ctx.fillText(PHRASE, it.x, it.y);
+          }
+          ctx.restore();
+          ctx.globalAlpha = 1;
+        }
+
+        // One smooth swell: rises from start to peak, falls back by end,
+        // cosine-eased on both sides.
+        function bump(t, start, peak, end) {
+          if (t <= start || t >= end) return 0;
+          if (t < peak) return 0.5 - 0.5 * Math.cos(Math.PI * (t - start) / (peak - start));
+          return 0.5 + 0.5 * Math.cos(Math.PI * (t - peak) / (end - peak));
+        }
+
+        // Classic lub-dub: a stronger pulse, a softer echo, then rest
+        // for the remainder of the cycle.
+        function beatScaleAt(msSinceComplete) {
+          var t = msSinceComplete % BEAT_MS;
+          return 1 +
+            0.06 * bump(t, 0, 140, 300) +
+            0.045 * bump(t, 320, 460, 640);
+        }
+
+        function frame(now) {
+          if (startAt === null) startAt = now;
+          var elapsed = now - startAt;
+          var cycle = DRAW_MS + HOLD_MS + FADE_MS;
+          var t = elapsed % cycle;
+
+          if (reduced) {
+            // Still, complete heart: no build, no beat.
+            if (!holdDrawn) { draw(1, 1, 1); holdDrawn = true; }
+          } else if (t < DRAW_MS) {
+            holdDrawn = false;
+            // Layer by layer, scale 11 innermost first.
+            draw(t / DRAW_MS, 1, 1);
+          } else if (t < DRAW_MS + HOLD_MS) {
+            holdDrawn = false;
+            // Complete heart, beating lub-dub.
+            draw(1, 1, beatScaleAt(t - DRAW_MS));
+          } else {
+            holdDrawn = false;
+            // Keep beating through the fade into the next loop.
+            draw(1, 1 - (t - DRAW_MS - HOLD_MS) / FADE_MS,
+              beatScaleAt(t - DRAW_MS));
+          }
+          requestAnimationFrame(frame);
+        }
+
+        function restart() {
+          startAt = null;
+          holdDrawn = false;
+        }
+
+        canvas.addEventListener('pointerdown', restart);
+        var resizeTimer = null;
+        window.addEventListener('resize', function () {
+          clearTimeout(resizeTimer);
+          resizeTimer = setTimeout(function () { build(); restart(); }, 120);
+        });
+
+        build();
+        requestAnimationFrame(frame);
+      })();
+    </script>
+  </body>
+</html>
